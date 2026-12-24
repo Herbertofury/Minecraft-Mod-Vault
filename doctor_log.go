@@ -19,6 +19,8 @@ type doctorLogRule struct {
 	SourceIDs       []string
 	RepairPatternID string
 	KnownRepair     bool
+	KnownGame       string
+	KnownLoader     string
 }
 
 func (a *App) handleDoctorLog(w http.ResponseWriter, r *http.Request) {
@@ -67,10 +69,22 @@ func doctorAnalyzeLog(request DoctorLogRequest) (DoctorLogReport, error) {
 	patternIDs := []string{}
 	knownRepair := false
 	for _, rule := range doctorLogRules() {
+		if rule.KnownRepair && (strings.TrimSpace(request.GameVersion) != rule.KnownGame ||
+			normalizeDoctorLoader(request.Loader) != rule.KnownLoader) {
+			continue
+		}
 		if !doctorContainsAny(lower, rule.Needles...) {
 			continue
 		}
-		matched := doctorMatchingLogLines(lines, rule.Needles, 6)
+		var matched []string
+		if rule.KnownRepair {
+			matched = doctorMatchingKnownLogLines(lines, rule.Needles, 6)
+			if len(matched) == 0 {
+				continue
+			}
+		} else {
+			matched = doctorMatchingLogLines(lines, rule.Needles, 6)
+		}
 		evidenceLines = append(evidenceLines, matched...)
 		findings = append(findings, DoctorFinding{
 			ID:        rule.ID,
@@ -135,24 +149,42 @@ func doctorAnalyzeLog(request DoctorLogRequest) (DoctorLogReport, error) {
 func doctorLogRules() []doctorLogRule {
 	return []doctorLogRule{
 		{
-			ID: "known-cataclysm-renderer-api-drift", Severity: "critical", Category: "binary-api", KnownRepair: true,
+			ID: "known-cataclysm-renderer-api-drift", Severity: "critical", Category: "binary-api",
+			KnownRepair: true, KnownGame: "1.20.1", KnownLoader: "forge",
 			Title:     "Known Cataclysm renderer owner drift matches a verified prior repair",
 			Action:    "Verify the exact Cataclysm and Cataclysm Spellbooks builds. Reuse the recorded two-class owner/descriptor patch only when the old and replacement renderer class shapes match exactly.",
-			Needles:   []string{"ancient_remnant_rework_renderer", "phantomancientremnantrenderer"},
+			Needles: []string{
+				"java.lang.ClassNotFoundException: com.github.L_Ender.cataclysm.client.render.entity.Ancient_Remnant_Rework_Renderer",
+				"java.lang.NoClassDefFoundError: com/github/L_Ender/cataclysm/client/render/entity/Ancient_Remnant_Rework_Renderer",
+				"Could not find parent com/github/L_Ender/cataclysm/client/render/entity/Ancient_Remnant_Rework_Renderer for class net/acetheeldritchking/cataclysm_spellbooks/entity/render/mobs/PhantomAncientRemnantRenderer",
+			},
 			SourceIDs: []string{"repair-brain", "recaf", "asm", "vineflower"}, RepairPatternID: "binary-owner-descriptor-drift",
 		},
 		{
-			ID: "known-realm-rpg-pool-namespace", Severity: "critical", Category: "data", KnownRepair: true,
-			Title:     "Known Realm RPG jigsaw pool namespace defect matches prior evidence",
-			Action:    "Inspect the exact NBT pool fields and sibling identifiers. Rewrite only the proven minecraft:<Realm-RPG-pool> references to the existing mod namespace, then validate structure generation on a copied world.",
-			Needles:   []string{"minecraft:<realm-rpg-pool>", "realm-rpg-pool", "unknown registry key in resourcekey[minecraft:worldgen/template_pool"},
+			ID: "known-realm-rpg-pool-namespace", Severity: "critical", Category: "data",
+			KnownRepair: true, KnownGame: "1.20.1", KnownLoader: "forge",
+			Title:     "Reviewed Realm RPG jigsaw pool warning matches a prior repair candidate",
+			Action:    "Verify the exact Realm RPG build, NBT pool fields and sibling identifiers. Prior repair evidence was static; runtime acceptance remained open. Rewrite only the proven minecraft:<Realm-RPG-pool> references to the existing mod namespace, then validate structure generation on a copied world.",
+			Needles: []string{
+				"Non-existent template pool reference: minecraft:lumberjack_additions_3_pool",
+				"Non-existent template pool reference: minecraft:lumberjack_end_1_pool",
+				"Non-existent template pool reference: minecraft:miner_main_room_pool",
+				"Non-existent template pool reference: minecraft:miner_additions_1_pool",
+				"Non-existent template pool reference: minecraft:miner_additions_2_pool",
+				"Non-existent template pool reference: minecraft:miner_additions_3_pool",
+				"Non-existent template pool reference: minecraft:angler_additions_3_pool",
+				"Non-existent template pool reference: minecraft:angler_end_1_pool",
+			},
 			SourceIDs: []string{"repair-brain", "nbt-studio", "amulet", "mcaselector"}, RepairPatternID: "data-namespace-schema-defect",
 		},
 		{
-			ID: "known-mixin-annotation-retention", Severity: "critical", Category: "mixin", KnownRepair: true,
+			ID: "known-mixin-annotation-retention", Severity: "critical", Category: "mixin",
+			KnownRepair: true, KnownGame: "1.20.1", KnownLoader: "forge",
 			Title:     "Known Mixin annotation contract failure matches a superseded repair attempt",
-			Action:    "Inspect RuntimeVisibleAnnotations and RuntimeInvisibleAnnotations with javap -verbose. Compile against the real Mixin API or reproduce CLASS retention and exact targets/descriptors before rebuilding affected mixins.",
-			Needles:   []string{"does not contain a mixin annotation", "mixin annotation", "invalidmixinexception"},
+			Action:    "Verify the affected bridge version and inspect RuntimeVisibleAnnotations and RuntimeInvisibleAnnotations with javap -verbose. Compile against the real Mixin API or reproduce CLASS retention and exact targets/descriptors before rebuilding affected mixins; the historical signature is not proof of current runtime repair.",
+			Needles: []string{
+				"InvalidMixinException: The mixin 'io.noxviola.ysmtaczbridge.mixin.YsmRenderArmMixin' is missing an @Mixin annotation",
+			},
 			SourceIDs: []string{"repair-brain", "mixin-source", "mixin-wiki", "mixintrace"}, RepairPatternID: "mixin-annotation-contract",
 		},
 		{
@@ -166,7 +198,7 @@ func doctorLogRules() []doctorLogRule {
 			ID: "missing-class", Severity: "critical", Category: "dependency",
 			Title:     "A required class is absent at runtime",
 			Action:    "Trace the earliest ClassNotFoundException or NoClassDefFoundError to its owning mod/library. Resolve missing, wrong-version, wrong-loader, shaded, or side-only dependencies before addressing later cascades.",
-			Needles:   []string{"classnotfoundexception", "noclassdeffounderror", "could not find required mod", "missing mandatory dependencies"},
+			Needles:   []string{"classnotfoundexception", "noclassdeffounderror", "could not find required mod", "missing mandatory dependencies", "could not find parent"},
 			SourceIDs: []string{"classgraph", "jdk-tools", "modrinth-api", "curseforge-api"}, RepairPatternID: "loader-metadata-not-proof",
 		},
 		{
@@ -187,7 +219,7 @@ func doctorLogRules() []doctorLogRule {
 			ID: "mixin-application", Severity: "critical", Category: "mixin",
 			Title:     "Mixin transformation failed before or during application",
 			Action:    "Identify the exact mixin, target class, member descriptor, injection point, ordinal/slice, priority, refmap, and competing transformer. Compare against the exact target bytecode and retarget the smallest broken path.",
-			Needles:   []string{"mixinapplyerror", "mixintransformererror", "injectionerror", "critical injection failure", "invalidinjectorexception", "invalidmixinexception"},
+			Needles:   []string{"mixinapplyerror", "mixintransformererror", "injectionerror", "critical injection failure", "invalidinjectorexception", "invalidmixinexception", "does not contain a mixin annotation", "missing an @mixin annotation"},
 			SourceIDs: []string{"mixin-source", "mixin-wiki", "mixintrace", "vineflower", "enigma"}, RepairPatternID: "mixin-annotation-contract",
 		},
 		{
@@ -208,7 +240,7 @@ func doctorLogRules() []doctorLogRule {
 			ID: "registry-or-data-bootstrap", Severity: "critical", Category: "data",
 			Title:     "Registry, codec, datapack, or worldgen bootstrap failed",
 			Action:    "Follow the earliest missing key, codec, tag, pool, recipe, loot, or registry-remap error. Validate packaged data against the target schema and test on a copied world before changing persistent data.",
-			Needles:   []string{"unknown registry key", "unbound values", "missing referenced structure", "failed to parse datapack", "registry remap failed", "codec error"},
+			Needles:   []string{"unknown registry key", "unbound values", "missing referenced structure", "failed to parse datapack", "registry remap failed", "codec error", "non-existent template pool reference"},
 			SourceIDs: []string{"minecraft-wiki", "spyglass", "nbt-studio", "datafixerupper", "amulet"}, RepairPatternID: "data-namespace-schema-defect",
 		},
 		{
@@ -268,6 +300,40 @@ func doctorMatchingLogLines(lines, needles []string, limit int) []string {
 		}
 	}
 	return out
+}
+
+// Known repair signatures are full reviewed phrases, not generic class names
+// or prefixes shared by unrelated resource IDs. Keep only the lines that match.
+func doctorMatchingKnownLogLines(lines, needles []string, limit int) []string {
+	out := []string{}
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		for _, needle := range needles {
+			if needle != "" && doctorContainsKnownSignature(lower, strings.ToLower(needle)) {
+				out = appendUniqueString(out, strings.TrimSpace(line))
+				break
+			}
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func doctorContainsKnownSignature(lower, signature string) bool {
+	for start := 0; start < len(lower); {
+		index := strings.Index(lower[start:], signature)
+		if index < 0 {
+			return false
+		}
+		end := start + index + len(signature)
+		if end == len(lower) || !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789_.$/-", rune(lower[end])) {
+			return true
+		}
+		start = start + index + 1
+	}
+	return false
 }
 
 func doctorFirstNonEmptyLogLine(lines []string) string {
