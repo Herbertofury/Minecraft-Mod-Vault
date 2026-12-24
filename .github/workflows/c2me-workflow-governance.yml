@@ -1,0 +1,32 @@
+name: C2ME workflow governance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'c2me-build/**'
+      - '.github/workflows/c2me-opencl-radium-build.yml'
+      - '.github/workflows/c2me-workflow-governance.yml'
+      - '.github/scripts/check-c2me-workflow.py'
+  push:
+    branches: [main]
+    paths:
+      - 'c2me-build/**'
+      - '.github/workflows/c2me-opencl-radium-build.yml'
+      - '.github/workflows/c2me-workflow-governance.yml'
+      - '.github/scripts/check-c2me-workflow.py'
+
+permissions:
+  contents: read
+
+jobs:
+  boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify C2ME trigger and read-only evidence boundary
+        run: python3 -B .github/scripts/check-c2me-workflow.py
