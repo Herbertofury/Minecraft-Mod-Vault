@@ -3,32 +3,26 @@ name: C2ME OpenCL Radium Compatibility Build
 on:
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'rpg-series-port/**'
-      - '.github/workflows/rpg-series-active-port.yml'
+    paths:
+      - 'c2me-build/**'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-smoke-test:
-    if: ${{ !startsWith(github.head_ref, 'workbench/rpg-series-forge-1.20.1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Build, smoke-test, and publish verified branch artifact
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and smoke-test exact reviewed tree
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" work
-          cd work
-          git checkout "$GITHUB_HEAD_REF"
-          if [ "$(git log -1 --pretty=%s)" = "Publish verified C2ME OpenCL Radium build" ]; then
-            echo 'Verified artifact commit already present; stopping retrigger.'
-            exit 0
-          fi
+          test -f c2me-build/assemble.py
           rm -rf .run && mkdir -p .run/downloads .run/out
           git clone https://github.com/udbwhdjwbdj/c2me-opencl-forge1201.git .run/src
           cd .run/src
@@ -107,9 +101,11 @@ jobs:
           rm -f c2me-build/c2me-opencl-radiumcompat-forge1201.zip
           (cd c2me-build/output && zip -q -r ../c2me-opencl-radiumcompat-forge1201.zip .)
           sha256sum c2me-build/c2me-opencl-radiumcompat-forge1201.zip >> c2me-build/output/BUILD-VERIFICATION.txt
-
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git add c2me-build/output c2me-build/c2me-opencl-radiumcompat-forge1201.zip
-          git commit -m 'Publish verified C2ME OpenCL Radium build'
-          git push origin "$GITHUB_HEAD_REF"
+      - name: Retain verified C2ME build evidence
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: c2me-opencl-radium-${{ github.sha }}
+          path: |
+            c2me-build/output/
+            c2me-build/c2me-opencl-radiumcompat-forge1201.zip
+          if-no-files-found: error
