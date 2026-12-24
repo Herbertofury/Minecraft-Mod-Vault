@@ -76,6 +76,11 @@
   let loaded = false;
   let selectedRun = '';
   let pollTimer = 0;
+  let selectionVersion = 0;
+  let listVersion = 0;
+  let selectionPending = false;
+  let visibleReportVersion = 0;
+  let pollBusy = false;
 
   function setPreset(name) {
     const editor = document.getElementById('testgridManifest');
@@ -129,9 +134,7 @@
       const manifest = readManifest();
       setEditorStatus('Starting runtime…');
       const run = await api('/api/testgrid/run', { method: 'POST', body: JSON.stringify(manifest) });
-      selectedRun = run.id;
       setEditorStatus(`Started ${run.id}. Evidence is streaming to disk.`);
-      await loadRuns();
       await selectRun(run.id);
       ensurePolling();
     } catch (error) {
@@ -143,15 +146,17 @@
   async function loadRuns() {
     const root = document.getElementById('testgridRunList');
     if (!root) return;
+    const request = ++listVersion;
     try {
       const data = await api('/api/testgrid/runs');
+      if (request !== listVersion) return;
       const runs = data.runs || [];
       document.getElementById('testgridRunCount').textContent = String(runs.length);
       root.innerHTML = runs.length ? runs.map(run => `<button class="testgrid-run ${run.id === selectedRun ? 'active' : ''}" data-testgrid-run="${esc(run.id)}"><i class="state-${esc(run.status)}"></i><span><strong>${esc(run.name)}</strong><small>${esc(run.id)} · ${esc(run.edition)} ${esc(run.gameVersion || '')}</small></span><em>${esc(run.status)}</em></button>`).join('') : '<div class="empty">No TestGrid runs yet.</div>';
       root.querySelectorAll('[data-testgrid-run]').forEach(button => button.onclick = () => selectRun(button.dataset.testgridRun));
       if (runs.some(run => run.status === 'queued' || run.status === 'running')) ensurePolling();
     } catch (error) {
-      root.innerHTML = `<div class="empty">Run history unavailable: ${esc(error.message)}</div>`;
+      if (request === listVersion) root.innerHTML = `<div class="empty">Run history unavailable: ${esc(error.message)}</div>`;
     }
   }
 
@@ -161,23 +166,49 @@
     return `/api/testgrid/file?${query}`;
   }
 
-  async function selectRun(id) {
-    selectedRun = id;
+  async function selectRun(id, refreshList = true) {
     const root = document.getElementById('testgridReport');
+    if (!root) return;
+    const changed = selectedRun !== id;
+    selectedRun = id;
+    const request = ++selectionVersion;
+    const current = () => request === selectionVersion && selectedRun === id;
+    selectionPending = true;
+    if (changed) {
+      visibleReportVersion = 0;
+      root.innerHTML = '<div class="empty">Loading selected run…</div>';
+      document.getElementById('testgridRunList')?.querySelectorAll('[data-testgrid-run]').forEach(button => {
+        button.classList.toggle('active', button.dataset.testgridRun === id);
+      });
+    }
     try {
       const run = await api(`/api/testgrid/runs?id=${encodeURIComponent(id)}`);
+      if (!current()) return;
+      selectionPending = false;
+      if (!run || run.id !== id) throw new Error('The returned report does not match the selected run.');
       const terminal = ['passed', 'failed', 'canceled'].includes(run.status);
       root.innerHTML = `<div class="testgrid-report-head"><div><span class="testgrid-state state-${esc(run.status)}">${esc(run.status)}</span><h3>${esc(run.name)}</h3><p>${esc(run.id)} · ${esc(run.edition)} ${esc(run.gameVersion || '')} ${esc(run.loader || '')}</p></div><div class="testgrid-report-actions">${!terminal ? `<button class="btn danger" data-testgrid-cancel="${esc(run.id)}">${icon('pause')} Cancel</button>` : ''}<button class="btn" data-testgrid-open>${icon('folder')} Open run folder</button>${terminal ? `<a class="btn" href="${fileURL(run, 'log')}">${icon('download')} Log</a><a class="btn" href="${fileURL(run, 'report')}">${icon('download')} JSON</a><a class="btn" href="${fileURL(run, 'junit')}">${icon('download')} JUnit</a><a class="btn" href="${fileURL(run, 'html')}">${icon('download')} HTML</a>` : ''}</div></div>
         ${run.error ? `<div class="testgrid-error">${esc(run.error)}</div>` : ''}
         <div class="testgrid-process"><div><small>PID</small><strong>${esc(run.process?.pid || '—')}</strong></div><div><small>Exit</small><strong>${esc(run.process?.exitCode ?? '—')}</strong></div><div><small>Duration</small><strong>${esc(run.durationMs || 0)} ms</strong></div><div><small>Stopped by</small><strong>${esc(run.process?.stoppedBy || 'natural')}</strong></div><div><small>CPU</small><strong>${esc(run.process?.userCpu || '—')} user</strong></div></div>
         <div class="testgrid-step-list">${(run.steps || []).map(step => `<article><i class="state-${esc(step.status)}"></i><div><strong>${esc(step.name)}</strong><small>${esc(step.type)} · ${esc(step.durationMs)} ms</small><p>${esc(step.message || '')}</p></div><em>${esc(step.status)}</em></article>`).join('') || '<div class="empty">Steps have not reported yet.</div>'}</div>
         ${(run.artifacts || []).length ? `<div class="testgrid-artifacts"><h4>Captured artifacts</h4>${run.artifacts.map(artifact => `<a href="${fileURL(run, 'artifact', artifact.name)}"><span>${icon('download')}<b>${esc(artifact.name)}</b></span><small>${esc(fmtBytes(artifact.size))} · ${esc(artifact.sha256)}</small></a>`).join('')}</div>` : ''}`;
-      root.querySelector('[data-testgrid-open]')?.addEventListener('click', () => openExternal(run.runDirectory, true));
-      root.querySelector('[data-testgrid-cancel]')?.addEventListener('click', () => cancelRun(run.id));
-      await loadRuns();
-      if (!terminal) ensurePolling();
+      visibleReportVersion = request;
+      const visible = () => visibleReportVersion === request && selectedRun === id;
+      root.querySelector('[data-testgrid-open]')?.addEventListener('click', () => {
+        if (visible()) return openExternal(run.runDirectory, true);
+      });
+      root.querySelector('[data-testgrid-cancel]')?.addEventListener('click', () => {
+        if (visible()) return cancelRun(run.id);
+      });
+      if (refreshList) await loadRuns();
+      if (current() && !terminal) ensurePolling();
     } catch (error) {
-      root.innerHTML = `<div class="empty">Run unavailable: ${esc(error.message)}</div>`;
+      if (current()) {
+        visibleReportVersion = 0;
+        root.innerHTML = `<div class="empty">Run unavailable: ${esc(error.message)}</div>`;
+      }
+    } finally {
+      if (current()) selectionPending = false;
     }
   }
 
@@ -194,9 +225,15 @@
   function ensurePolling() {
     if (pollTimer) return;
     pollTimer = window.setInterval(async () => {
-      if (!document.querySelector('[data-view="testgrid"]')?.classList.contains('active')) return;
-      await loadRuns();
-      if (selectedRun) await selectRun(selectedRun);
+      if (pollBusy || !document.querySelector('[data-view="testgrid"]')?.classList.contains('active')) return;
+      pollBusy = true;
+      const selectionAtStart = selectionVersion;
+      try {
+        await loadRuns();
+        if (selectedRun && !selectionPending && selectionVersion === selectionAtStart) await selectRun(selectedRun, false);
+      } finally {
+        pollBusy = false;
+      }
     }, 1800);
   }
 
