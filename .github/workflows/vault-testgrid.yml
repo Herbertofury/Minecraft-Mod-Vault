@@ -44,6 +44,8 @@ jobs:
           node --check web/omnimanager.js
           node --check web/repair-lab.js
           node --check web/testgrid.js
+      - name: Test TestGrid report selection and polling
+        run: node --test testgrid/selection.test.cjs
       - name: Build host binary
         shell: bash
         run: go build -mod=vendor -trimpath -buildvcs=false -o mmv-host .
