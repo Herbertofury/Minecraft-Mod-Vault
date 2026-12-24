@@ -33,6 +33,41 @@ Caused by: java.lang.ClassNotFoundException: com.github.L_Ender.cataclysm.client
 	}
 }
 
+func TestDoctorLogDoesNotPromoteGenericErrorsToKnownRepairs(t *testing.T) {
+	tests := []struct {
+		name, game, loader, text, root, confidence string
+	}{
+		{"unrelated registry pool", "1.20.1", "forge", "Unknown registry key in ResourceKey[minecraft:worldgen/template_pool]: othermod:sample", "registry-or-data-bootstrap", "medium"},
+		{"generic invalid mixin", "1.20.1", "forge", "InvalidMixinException: othermod.Example has an invalid target", "mixin-application", "medium"},
+		{"generic missing annotation", "1.20.1", "forge", "ExampleMixin does not contain a mixin annotation", "mixin-application", "medium"},
+		{"renderer mention is not a crash", "1.20.1", "forge", "DEBUG loaded Ancient_Remnant_Rework_Renderer", "unclassified-log", "low"},
+		{"different runtime", "1.21.1", "neoforge", "java.lang.NoClassDefFoundError: com/github/L_Ender/cataclysm/client/render/entity/Ancient_Remnant_Rework_Renderer", "missing-class", "medium"},
+		{"class prefix only", "1.20.1", "forge", "java.lang.NoClassDefFoundError: com/github/L_Ender/cataclysm/client/render/entity/Ancient_Remnant_Rework_RendererExtra", "missing-class", "medium"},
+		{"pool prefix only", "1.20.1", "forge", "Non-existent template pool reference: minecraft:lumberjack_additions_3_pool_extra", "registry-or-data-bootstrap", "medium"},
+		{"reviewed pool", "1.20.1", "forge", "Non-existent template pool reference: minecraft:lumberjack_additions_3_pool", "known-realm-rpg-pool-namespace", "high"},
+		{"reviewed mixin", "1.20.1", "forge", "InvalidMixinException: The mixin 'io.noxviola.ysmtaczbridge.mixin.YsmRenderArmMixin' is missing an @Mixin annotation", "known-mixin-annotation-retention", "high"},
+		{"same signature wrong loader", "1.20.1", "fabric", "Non-existent template pool reference: minecraft:lumberjack_additions_3_pool", "registry-or-data-bootstrap", "medium"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := doctorAnalyzeLog(DoctorLogRequest{GameVersion: tc.game, Loader: tc.loader, Text: tc.text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.RootCause.ID != tc.root || report.Confidence != tc.confidence {
+				t.Fatalf("root=%q confidence=%q, want %q %q", report.RootCause.ID, report.Confidence, tc.root, tc.confidence)
+			}
+			if tc.confidence != "high" {
+				for _, finding := range report.Findings {
+					if strings.HasPrefix(finding.ID, "known-") {
+						t.Fatalf("unrelated log promoted to known repair: %s", finding.ID)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDoctorLogEndpointRejectsEmptyAndClassifiesMixin(t *testing.T) {
 	app := &App{settings: Settings{GameVersion: "1.21.1", Loader: "fabric"}}
 	empty := httptest.NewRequest(http.MethodPost, "/api/doctor/log", strings.NewReader(`{"text":""}`))
